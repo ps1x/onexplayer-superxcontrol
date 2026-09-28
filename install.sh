@@ -77,6 +77,8 @@ sudo udevadm trigger --attr-match=idVendor=1a2c --attr-match=idProduct=b001 || t
 sudo systemctl try-restart iio-sensor-proxy.service
 sudo systemctl enable --now oxp-fan-control.service
 sudo systemctl enable --now oxp-temp-limit.service
+# Remove the old multi-user.target link before enabling graphical.target.
+sudo systemctl disable oxp-turbo-tdp.service
 sudo systemctl enable --now oxp-turbo-tdp.service
 sudo systemctl enable --now oxp-idle-power.service
 
