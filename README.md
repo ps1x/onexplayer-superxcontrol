@@ -273,6 +273,11 @@ Valid power profiles are `power-saver`, `balanced`, `performance`, `adaptive`,
 TDP, and LED have been applied; they do not run merely because the service was
 restarted.
 
+Manual CPU and TDP selections made after a Turbo toggle take precedence at
+startup. TDP limits are saved in `/var/lib/oxp-tdp.json` and restored at boot
+and after sleep, after the selected CPU policy has been applied. Restoring on
+battery caps each limit at 80 W without replacing the saved AC selection.
+
 To use the button only as a command launcher:
 
 ```ini
@@ -299,7 +304,8 @@ device (only the legacy `oxp-sensors` module created one), so `behavior =
 toggle` cannot react to button presses. There, `firmware_action` maps to the
 driver's `tt_toggle` attribute: `true` gives the EC firmware full ownership of
 the button (factory Turbo TDP/LED behavior), while the service still restores
-the saved state's power profile, TDP, and LED at boot. Keep the legacy module
+the saved state's LED and any CPU/TDP settings without a newer manual choice
+at boot. Keep the legacy module
 installed if you need software toggle states.
 
 ## Battery Charge Control

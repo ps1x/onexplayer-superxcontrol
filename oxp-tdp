@@ -8,9 +8,11 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -22,14 +24,46 @@ AC_ONLINE_PATH = Path("/sys/class/power_supply/ACAD/online")
 BATTERY_STATUS_PATH = Path("/sys/class/power_supply/BAT0/status")
 LOCK_PATH = Path("/run/lock/oxp-tdp.lock")
 RYZENADJ_TIMEOUT_SECONDS = 10
+STATE_PATH = Path("/var/lib/oxp-tdp.json")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Set TDP through ryzenadj")
-    parser.add_argument("watts", type=int)
+    parser.add_argument("watts", type=int, nargs="?")
+    parser.add_argument("--fast-limit", type=int)
+    parser.add_argument("--slow-limit", type=int)
+    parser.add_argument("--restore", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.restore:
+        if any(value is not None for value in (args.watts, args.fast_limit, args.slow_limit)):
+            parser.error("--restore does not take watt values")
+    elif args.watts is None:
+        parser.error("watts or --restore is required")
+    return args
+
+
+def validate_limits(limits):
+    if (
+        not isinstance(limits, (list, tuple)) or len(limits) != 3
+        or any(type(value) is not int or not MIN_WATTS <= value <= MAX_WATTS for value in limits)
+    ):
+        raise ValueError(f"TDP limits must be three integers in range {MIN_WATTS}-{MAX_WATTS}")
+    return tuple(limits)
+
+
+def save_limits(limits):
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=STATE_PATH.parent, delete=False) as handle:
+        json.dump({"limits": list(limits)}, handle)
+        handle.write("\n")
+        temporary = Path(handle.name)
+    try:
+        temporary.chmod(0o644)
+        os.replace(temporary, STATE_PATH)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def ryzenadj_path() -> str:
@@ -70,27 +104,52 @@ def power_source() -> str:
 
 def main():
     args = parse_args()
-    if args.watts < MIN_WATTS or args.watts > MAX_WATTS:
-        raise ValueError(f"watts must be in range {MIN_WATTS}-{MAX_WATTS}")
+    if args.dry_run:
+        apply(args)
+        return
+    # Read the saved choice under the same lock as interactive adjustments.
+    # A resume must never overwrite a newer selection with stale state.
+    with LOCK_PATH.open("w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        apply(args)
+
+
+def apply(args):
+    if args.restore:
+        if not STATE_PATH.exists():
+            emit({"status": "no-saved-limits"}, args.json)
+            return
+        saved = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("invalid saved TDP state")
+        limits = validate_limits(saved.get("limits"))
+    else:
+        limits = validate_limits((
+            args.watts,
+            args.fast_limit if args.fast_limit is not None else args.watts,
+            args.slow_limit if args.slow_limit is not None else args.watts,
+        ))
     source = power_source()
-    if source == "battery" and args.watts > MAX_BATTERY_WATTS:
-        raise ValueError(
-            f"battery mode limit is {MAX_BATTERY_WATTS}W, requested {args.watts}W"
-        )
+    if source == "battery" and max(limits) > MAX_BATTERY_WATTS:
+        if args.restore:
+            limits = tuple(min(value, MAX_BATTERY_WATTS) for value in limits)
+        else:
+            raise ValueError(f"battery mode limit is {MAX_BATTERY_WATTS}W")
     ryzenadj = ryzenadj_path()
-    milliwatts = args.watts * 1000
+    stapm, fast, slow = (value * 1000 for value in limits)
     cmd = [
         ryzenadj,
         "--stapm-limit",
-        str(milliwatts),
+        str(stapm),
         "--fast-limit",
-        str(milliwatts),
+        str(fast),
         "--slow-limit",
-        str(milliwatts),
+        str(slow),
     ]
     payload = {
-        "watts": args.watts,
-        "milliwatts": milliwatts,
+        "watts": limits[0],
+        "milliwatts": stapm,
+        "limits": list(limits),
         "power_source": source,
         "backend": ryzenadj,
         "command": cmd,
@@ -100,12 +159,9 @@ def main():
         payload["status"] = "dry-run"
         emit(payload, args.json)
         return
-    with LOCK_PATH.open("w", encoding="utf-8") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("another TDP adjustment is already running") from exc
-        subprocess.run(cmd, check=True, timeout=RYZENADJ_TIMEOUT_SECONDS)
+    subprocess.run(cmd, check=True, timeout=RYZENADJ_TIMEOUT_SECONDS)
+    if not args.restore:
+        save_limits(limits)
     payload["status"] = "applied"
     emit(payload, args.json)
 
@@ -114,7 +170,7 @@ if __name__ == "__main__":
     try:
         main()
     except (
-        FileNotFoundError,
+        OSError,
         RuntimeError,
         subprocess.CalledProcessError,
         subprocess.TimeoutExpired,

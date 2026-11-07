@@ -3,18 +3,23 @@
 set -eu
 
 state_file=/var/lib/oxp-power-mode
+exec 9>/run/lock/oxp-power-mode.lock
+flock -x 9
 mode=${1:-}
 if [ -n "$mode" ]; then
 	case "$mode" in
 		power-saver|balanced|performance|adaptive|ultra) ;;
 		*) echo "Unknown OXP power mode: $mode" >&2; exit 2 ;;
 	esac
-	printf '%s\n' "$mode" > "$state_file"
 elif [ -r "$state_file" ]; then
 	mode=$(cat "$state_file")
 else
 	mode=adaptive
 fi
+case "$mode" in
+	power-saver|balanced|performance|adaptive|ultra) ;;
+	*) echo "Unknown saved OXP power mode: $mode" >&2; exit 2 ;;
+esac
 
 # Performance is the only firmware profile that exposes the full CPPC boost
 # range needed by Adaptive. Ultra starts from the standard saver profile.
@@ -69,3 +74,15 @@ done
 
 # Batch periodic dirty-page writeback to reduce otherwise needless wakeups.
 sysctl -q -w vm.dirty_writeback_centisecs=1500
+
+# Save only a successfully applied policy, and replace it atomically.
+temporary=$(mktemp "${state_file}.XXXXXX")
+trap 'rm -f "$temporary"' EXIT HUP INT TERM
+printf '%s\n' "$mode" > "$temporary"
+chmod 644 "$temporary"
+mv -f "$temporary" "$state_file"
+
+# Firmware can reset SMU limits over sleep or a platform-profile transition.
+# Apply them last, after the CPU policy, using the latest successful choice.
+/usr/local/bin/oxp-tdp --restore
+/usr/local/bin/oxp-temp-limit apply

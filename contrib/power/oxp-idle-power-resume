@@ -2,6 +2,8 @@
 
 case "$1" in
 	post)
-		systemctl restart oxp-idle-power.service
+		# Sleep hooks run in parallel. Queue restoration after systemd-sleep
+		# completes all of them, including TLP, without blocking this hook.
+		systemctl --no-block restart oxp-power-resume.service
 		;;
 esac

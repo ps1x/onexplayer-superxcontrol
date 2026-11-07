@@ -27,6 +27,7 @@ sudo install -Dm644 "$REPO_DIR/oxp-fan-control.service" /etc/systemd/system/oxp-
 sudo install -Dm644 "$REPO_DIR/oxp-temp-limit.service" /etc/systemd/system/oxp-temp-limit.service
 sudo install -Dm644 "$REPO_DIR/contrib/power/oxp-turbo-tdp.service" /etc/systemd/system/oxp-turbo-tdp.service
 sudo install -Dm644 "$REPO_DIR/contrib/power/oxp-idle-power.service" /etc/systemd/system/oxp-idle-power.service
+sudo install -Dm644 "$REPO_DIR/contrib/power/oxp-power-resume.service" /etc/systemd/system/oxp-power-resume.service
 sudo install -Dm755 "$REPO_DIR/contrib/power/oxp-idle-power-resume" /usr/lib/systemd/system-sleep/oxp-idle-power
 # The in-tree oxpec driver auto-loads from the DMI modalias; make sure no
 # stale entry tries to force-load the retired oxp-sensors module at boot.

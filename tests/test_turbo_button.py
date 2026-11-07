@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -121,6 +122,39 @@ tdp = 80, 80, 81
 
 
 class ActionTests(unittest.TestCase):
+    def test_daemon_without_input_exits_promptly_on_sigterm(self):
+        # Exercise real signal delivery: an interrupted time.sleep(60) resumes
+        # sleeping on Python, exceeding Fedora's service stop timeout.
+        script = f'''
+import importlib.util
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+spec = importlib.util.spec_from_file_location("turbo", {str(MODULE_PATH)!r})
+turbo = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = turbo
+spec.loader.exec_module(turbo)
+turbo.parse_args = lambda: SimpleNamespace(
+    write_config_json=None, config=None, check_config=False, print_config_json=False)
+turbo.load_config = lambda path: turbo.ButtonConfig("command", True, "true", None, None)
+turbo.wait_for_firmware_attr = lambda: Path("unused")
+turbo.set_firmware_action = lambda *args: None
+def no_input():
+    raise FileNotFoundError()
+turbo.find_input_device = no_input
+turbo.notify_ready = lambda: threading.Timer(
+    0.05, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+turbo.main()
+'''
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=2
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no userspace button events", result.stdout)
+
     def test_invalid_saved_state_uses_configured_initial_state(self):
         states = (
             turbo.ToggleState("low", "power-saver", (8, 10, 8), "unchanged", ""),
@@ -158,6 +192,53 @@ class ActionTests(unittest.TestCase):
         state = turbo.ToggleState("custom", "unchanged", None, "unchanged", "")
         turbo.apply_state(state)
         subprocess_run.assert_not_called()
+
+    @mock.patch.object(turbo, "run_command")
+    @mock.patch.object(turbo, "apply_limits")
+    @mock.patch.object(turbo.subprocess, "run")
+    def test_boot_preserves_newer_manual_cpu_and_tdp_choices(
+        self, subprocess_run, apply_limits, run_command
+    ):
+        state = turbo.ToggleState("fast", "performance", (45, 50, 45), "red", "notify")
+        with tempfile.TemporaryDirectory() as directory:
+            cpu = Path(directory) / "cpu"
+            tdp = Path(directory) / "tdp"
+            cpu.write_text("ultra\n")
+            tdp.write_text('{"limits": [12, 12, 12]}\n')
+            with mock.patch.object(turbo, "CPU_STATE_FILE", cpu), mock.patch.object(
+                turbo, "TDP_STATE_FILE", tdp
+            ):
+                turbo.apply_state(state, run_state_command=False, restore_saved=True)
+        subprocess_run.assert_has_calls([
+            mock.call([str(turbo.TDP_HELPER), "--restore"], check=True),
+            mock.call([str(turbo.RGB_HELPER), "red"], check=True),
+        ])
+        self.assertEqual(subprocess_run.call_count, 2)
+        apply_limits.assert_not_called()
+        run_command.assert_not_called()
+
+    @mock.patch.object(turbo, "apply_limits")
+    @mock.patch.object(turbo.subprocess, "run")
+    def test_first_boot_without_manual_choices_applies_turbo_defaults(
+        self, subprocess_run, apply_limits
+    ):
+        state = turbo.ToggleState("fast", "performance", (45, 50, 45), "unchanged", "")
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(turbo, "CPU_STATE_FILE", Path(directory) / "cpu"), mock.patch.object(
+                turbo, "TDP_STATE_FILE", Path(directory) / "tdp"
+            ):
+                turbo.apply_state(state, run_state_command=False, restore_saved=True)
+        subprocess_run.assert_called_once_with(
+            [str(turbo.CPU_PROFILE_HELPER), "set", "performance"], check=True
+        )
+        apply_limits.assert_called_once_with((45, 50, 45))
+
+    @mock.patch.object(turbo.subprocess, "run")
+    def test_button_uses_persistent_tdp_helper_with_distinct_limits(self, subprocess_run):
+        turbo.apply_limits((8, 12, 10))
+        self.assertEqual(subprocess_run.call_args.args[0], [
+            str(turbo.TDP_HELPER), "8", "--fast-limit", "12", "--slow-limit", "10",
+        ])
 
 
 if __name__ == "__main__":

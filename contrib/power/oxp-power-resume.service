@@ -1,0 +1,7 @@
+[Unit]
+Description=Restore OXP CPU and power limits after sleep hooks finish
+After=systemd-suspend.service systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart oxp-idle-power.service

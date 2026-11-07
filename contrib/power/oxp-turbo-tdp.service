@@ -6,7 +6,7 @@ StartLimitIntervalSec=60
 StartLimitBurst=3
 
 [Service]
-Type=simple
+Type=notify
 ExecStartPre=/usr/local/bin/oxp-turbo-tdp --check-config
 ExecStart=/usr/local/bin/oxp-turbo-tdp
 Restart=on-failure

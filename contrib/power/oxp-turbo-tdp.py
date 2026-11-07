@@ -12,10 +12,11 @@ import os
 import re
 import select
 import signal
-import shutil
+import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,9 @@ FIRMWARE_ACTION_ATTRS = (
     Path("/sys/devices/platform/oxp-platform/turbo_firmware_action"),
 )
 CPU_PROFILE_HELPER = Path("/usr/local/bin/oxp-cpu-profile")
+CPU_STATE_FILE = Path("/var/lib/oxp-power-mode")
+TDP_HELPER = Path("/usr/local/bin/oxp-tdp")
+TDP_STATE_FILE = Path("/var/lib/oxp-tdp.json")
 RGB_HELPER = Path("/usr/local/bin/oxp-rgb")
 EV_KEY = 0x01
 KEY_PROG1 = 148
@@ -329,16 +333,12 @@ def set_firmware_action(enabled: bool, attr: Path | None = None) -> None:
 
 
 def apply_limits(tdp: tuple[int, int, int]) -> None:
-    ryzenadj = shutil.which("ryzenadj")
-    if not ryzenadj:
-        raise FileNotFoundError("ryzenadj was not found in PATH")
     stapm, fast, slow = tdp
     subprocess.run(
         [
-            ryzenadj,
-            "--stapm-limit", str(stapm * 1000),
-            "--fast-limit", str(fast * 1000),
-            "--slow-limit", str(slow * 1000),
+            str(TDP_HELPER), str(stapm),
+            "--fast-limit", str(fast),
+            "--slow-limit", str(slow),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -364,12 +364,18 @@ def run_command(command: str, state: ToggleState | None = None) -> None:
     subprocess.run(["/bin/sh", "-c", command], check=True, env=environment)
 
 
-def apply_state(state: ToggleState, run_state_command: bool = True) -> None:
-    if state.power_profile != "unchanged":
+def apply_state(
+    state: ToggleState, run_state_command: bool = True, restore_saved: bool = False
+) -> None:
+    # Turbo's last state can predate a manual menu selection. Only a new
+    # button press should replace that selection; boot preserves it.
+    if state.power_profile != "unchanged" and not (restore_saved and CPU_STATE_FILE.exists()):
         subprocess.run(
             [str(CPU_PROFILE_HELPER), "set", state.power_profile], check=True
         )
-    if state.tdp:
+    if restore_saved and TDP_STATE_FILE.exists():
+        subprocess.run([str(TDP_HELPER), "--restore"], check=True)
+    elif state.tdp:
         apply_limits(state.tdp)
     if state.led != "unchanged":
         subprocess.run([str(RGB_HELPER), state.led], check=True)
@@ -412,6 +418,17 @@ def restore_firmware_action() -> None:
         pass
 
 
+def notify_ready() -> None:
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
+        notifier.connect(address)
+        notifier.sendall(b"READY=1")
+
+
 def main() -> None:
     args = parse_args()
     if args.write_config_json is not None:
@@ -428,10 +445,12 @@ def main() -> None:
         print(json.dumps(config_as_dict(config)))
         return
     running = True
+    stopped = threading.Event()
 
     def stop(_signum: int, _frame: object) -> None:
         nonlocal running
         running = False
+        stopped.set()
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
@@ -454,14 +473,17 @@ def main() -> None:
     if config.behavior == "toggle" and config.states:
         current_state = read_state(config.states, config.initial_state or config.states[0].name)
         try:
-            apply_state(current_state, run_state_command=False)
+            apply_state(current_state, run_state_command=False, restore_saved=True)
         except Exception as exc:
             print(
                 f"Could not fully apply saved state {current_state.name!r}: {exc}",
                 flush=True,
             )
         write_state(current_state)
-        print(f"Restored {describe_state(current_state)}", flush=True)
+        print(
+            f"Loaded {describe_state(current_state)}; saved CPU/TDP choices take precedence",
+            flush=True,
+        )
     else:
         print("Ready: custom-command behavior", flush=True)
 
@@ -485,8 +507,9 @@ def main() -> None:
                 "inert while firmware_action = false",
                 flush=True,
             )
+        notify_ready()
         while running:
-            time.sleep(60)
+            stopped.wait(60)
         return
 
     fd = os.open(input_device, os.O_RDONLY | os.O_NONBLOCK)
@@ -495,6 +518,7 @@ def main() -> None:
     pending = b""
 
     try:
+        notify_ready()
         while running:
             for _fd, event_mask in poller.poll(1000):
                 if event_mask & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
