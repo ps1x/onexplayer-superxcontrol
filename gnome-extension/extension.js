@@ -177,7 +177,9 @@ class OXPFanProfilesButton extends PanelMenu.Button {
         });
 
         this._summaryBox = new St.BoxLayout({
-            vertical: true,
+            ...('orientation' in St.BoxLayout.prototype
+                ? {orientation: Clutter.Orientation.VERTICAL}
+                : {vertical: true}),
             style: 'padding: 8px 12px; spacing: 4px;',
         });
         this._statusItem = new St.Label({
