@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
+import {CheckBox} from 'resource:///org/gnome/shell/ui/checkBox.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -219,6 +220,7 @@ class OXPFanProfilesButton extends PanelMenu.Button {
         this.menu.addMenuItem(this._vramMenu);
         this._vramBusy = false;
         this._vramDestroyed = false;
+        this._tdpDialog = null;
         this._vramDialog = null;
 
         this._batteryMenu = new PopupMenu.PopupSubMenuMenuItem('Battery');
@@ -312,6 +314,7 @@ class OXPFanProfilesButton extends PanelMenu.Button {
             notificationFlashEnabled: false,
             currentRgbState: defaultRgbState(),
             currentTdpWatts: DEFAULT_TDP_WATTS,
+            skipHighTdpWarning: false,
         };
 
         try {
@@ -326,6 +329,7 @@ class OXPFanProfilesButton extends PanelMenu.Button {
                 notificationFlashEnabled: Boolean(parsed.notificationFlashEnabled),
                 currentRgbState: parsed.currentRgbState || defaultRgbState(),
                 currentTdpWatts: Number.parseInt(parsed.currentTdpWatts, 10) || DEFAULT_TDP_WATTS,
+                skipHighTdpWarning: parsed.skipHighTdpWarning === true,
             };
         } catch (error) {
             return fallback;
@@ -842,29 +846,33 @@ class OXPFanProfilesButton extends PanelMenu.Button {
     }
 
     _confirmHighTdp(watts) {
-        try {
-            const proc = Gio.Subprocess.new(
-                [
-                    '/usr/bin/zenity',
-                    '--question',
-                    '--width=420',
-                    '--title=High TDP Warning',
-                    `--text=Applying ${watts} W requires water cooling. Continue?`,
-                ],
-                Gio.SubprocessFlags.NONE
-            );
-            proc.wait_check_async(null, (self, res) => {
-                try {
-                    if (self.wait_check_finish(res)) {
-                        this._setTdp(watts);
-                    }
-                } catch (_error) {
+        if (this._tdpDialog)
+            return;
+
+        const dialog = new ModalDialog.ModalDialog();
+        this._tdpDialog = dialog;
+        dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
+            title: 'High TDP Warning',
+            description: `Applying ${watts} W requires water cooling. Continue?`,
+        }));
+        const checkbox = new CheckBox('Do not ask again');
+        dialog.contentLayout.add_child(checkbox);
+        dialog.connect('destroy', () => {
+            this._tdpDialog = null;
+        });
+        dialog.setButtons([
+            {label: 'Cancel', key: Clutter.KEY_Escape, action: () => dialog.close()},
+            {label: 'Apply', action: () => {
+                if (checkbox.checked) {
+                    this._config.skipHighTdpWarning = true;
+                    this._saveConfig();
                 }
-            });
-        } catch (error) {
-            log(`OXP TDP warning dialog error: ${error}`);
-            this._statusItem.text = 'Unable to show TDP warning';
-        }
+                dialog.close();
+                this._setTdp(watts);
+            }},
+        ]);
+        if (!dialog.open())
+            dialog.destroy();
     }
 
     _applyPreset(action) {
@@ -1097,7 +1105,7 @@ class OXPFanProfilesButton extends PanelMenu.Button {
                     this._statusItem.text = `Battery mode limit: ${MAX_BATTERY_TDP_WATTS}W max`;
                     return;
                 }
-                if (watts > TDP_WARNING_WATTS) {
+                if (watts > TDP_WARNING_WATTS && !this._config.skipHighTdpWarning) {
                     this._confirmHighTdp(watts);
                     return;
                 }
@@ -1137,6 +1145,7 @@ class OXPFanProfilesButton extends PanelMenu.Button {
 
     destroy() {
         this._vramDestroyed = true;
+        this._tdpDialog?.destroy();
         this._vramDialog?.destroy();
         if (this._notificationFlashTimeoutId) {
             GLib.Source.remove(this._notificationFlashTimeoutId);
