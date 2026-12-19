@@ -5,6 +5,7 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 
+const BEHAVIORS = ['toggle', 'command', 'volume-brightness'];
 const TURBO_HELPER = '/usr/local/bin/oxp-turbo-tdp';
 const PROFILE_VALUES = [
     'power-saver', 'balanced', 'performance', 'adaptive', 'ultra', 'unchanged',
@@ -96,11 +97,11 @@ export default class OXPPreferences extends ExtensionPreferences {
 
         this._behaviorGroup = new Adw.PreferencesGroup({
             title: 'Button Behavior',
-            description: 'Choose whether Turbo toggles two configured states or runs one command.',
+            description: 'Switch the built-in +/− buttons between volume and brightness, toggle two modes, or run a command.',
         });
         page.add(this._behaviorGroup);
 
-        this._behaviorRow = comboRow('Action', ['Toggle Two Modes', 'Run Custom Command']);
+        this._behaviorRow = comboRow('Action', ['Toggle Two Modes', 'Run Custom Command', 'Volume / Brightness (+/−)']);
         this._behaviorGroup.add(this._behaviorRow);
 
         this._firmwareRow = new Adw.SwitchRow({
@@ -199,7 +200,7 @@ export default class OXPPreferences extends ExtensionPreferences {
             this._toast(`Could not load system configuration: ${error.message}`);
         }
 
-        this._behaviorRow.selected = config.behavior === 'command' ? 1 : 0;
+        this._behaviorRow.selected = selectedIndex(BEHAVIORS, config.behavior);
         this._firmwareRow.active = Boolean(config.firmware_action);
         this._commandRow.text = config.command || '';
         this._initialRow.selected = config.initial_state === config.states[1].name ? 1 : 0;
@@ -223,7 +224,8 @@ export default class OXPPreferences extends ExtensionPreferences {
     _updateVisibility() {
         const toggle = this._behaviorRow.selected === 0;
         this._initialRow.visible = toggle;
-        this._commandGroup.visible = !toggle;
+        this._commandGroup.visible = this._behaviorRow.selected === 1;
+        this._firmwareRow.visible = this._behaviorRow.selected !== 2;
         for (const widgets of this._stateWidgets) {
             widgets.group.visible = toggle;
             widgets.stapm.visible = widgets.applyTdp.active;
@@ -243,7 +245,7 @@ export default class OXPPreferences extends ExtensionPreferences {
             command: widgets.command.text.trim(),
         }));
         return {
-            behavior: this._behaviorRow.selected === 0 ? 'toggle' : 'command',
+            behavior: BEHAVIORS[this._behaviorRow.selected],
             firmware_action: this._firmwareRow.active,
             command: this._commandRow.text.trim(),
             initial_state: states[this._initialRow.selected].name,

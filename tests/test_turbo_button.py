@@ -51,6 +51,27 @@ command = logger fast
         self.assertEqual(config.states[0].tdp, (8, 12, 10))
         self.assertEqual(config.states[1].power_profile, "performance")
 
+    def test_volume_brightness_without_states(self):
+        config = self.load("[general]\nbehavior = volume-brightness\n")
+        self.assertIsNone(config.states)
+        self.assertEqual(turbo.config_from_dict(turbo.config_as_dict(config)), config)
+
+    def test_volume_brightness_preserves_profiles(self):
+        config = turbo.load_config(MODULE_PATH.with_name("oxp-turbo-button.conf"))
+        payload = turbo.config_as_dict(config)
+        payload["behavior"] = "volume-brightness"
+        restored = self.load(turbo.render_config(turbo.config_from_dict(payload)))
+        self.assertEqual(turbo.config_as_dict(restored), payload)
+
+    def test_brightness_switch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attr = Path(directory) / "brightness"
+            with mock.patch.object(turbo, "BRIGHTNESS_MODE", attr):
+                turbo.set_brightness_mode(True)
+                self.assertEqual(attr.read_text(), "1\n")
+                turbo.set_brightness_mode(False)
+                self.assertEqual(attr.read_text(), "0\n")
+
     def test_command_allows_percent_characters(self):
         config = self.load(
             """

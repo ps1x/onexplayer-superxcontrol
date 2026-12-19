@@ -110,8 +110,8 @@ def load_config(path: Path) -> ButtonConfig:
         raise ValueError("configuration requires a [general] section")
 
     behavior = parser.get("general", "behavior", fallback="toggle").strip().lower()
-    if behavior not in {"toggle", "command"}:
-        raise ValueError("[general] behavior must be 'toggle' or 'command'")
+    if behavior not in {"toggle", "command", "volume-brightness"}:
+        raise ValueError("[general] behavior must be 'toggle', 'command' or 'volume-brightness'")
     firmware_action = parser.getboolean("general", "firmware_action", fallback=True)
     command = parser.get("general", "command", fallback="").strip()
 
@@ -122,7 +122,7 @@ def load_config(path: Path) -> ButtonConfig:
         name.strip() for name in parser.get("general", "states", fallback="").split(",")
         if name.strip()
     )
-    if behavior == "command" and not state_names:
+    if behavior != "toggle" and not state_names:
         return ButtonConfig(behavior, firmware_action, command, None, None)
     if len(state_names) != 2 or state_names[0] == state_names[1]:
         raise ValueError("[general] states must name exactly two different states")
@@ -191,8 +191,8 @@ def config_from_dict(payload: object) -> ButtonConfig:
     if not isinstance(payload, dict):
         raise ValueError("configuration JSON must be an object")
     behavior = one_line(payload.get("behavior", ""), "behavior").lower()
-    if behavior not in {"toggle", "command"}:
-        raise ValueError("behavior must be 'toggle' or 'command'")
+    if behavior not in {"toggle", "command", "volume-brightness"}:
+        raise ValueError("behavior must be 'toggle', 'command' or 'volume-brightness'")
     firmware_action = payload.get("firmware_action")
     if not isinstance(firmware_action, bool):
         raise ValueError("firmware_action must be true or false")
@@ -201,7 +201,7 @@ def config_from_dict(payload: object) -> ButtonConfig:
         raise ValueError("command is required for command behavior")
 
     raw_states = payload.get("states", [])
-    if not raw_states and behavior == "command":
+    if not raw_states and behavior != "toggle":
         return ButtonConfig(behavior, firmware_action, command, None, None)
     if not isinstance(raw_states, list) or len(raw_states) != 2:
         raise ValueError("toggle configuration requires exactly two states")
@@ -305,6 +305,25 @@ def find_input_device() -> Path:
         if name == INPUT_NAME:
             return Path("/dev/input") / event.name
     raise FileNotFoundError(f"input device {INPUT_NAME!r} was not found")
+
+
+BRIDGE_PARAMS = Path("/sys/module/oxp_turbo/parameters")
+BRIGHTNESS_MODE = BRIDGE_PARAMS / "brightness"
+BRIDGE_ACTION = BRIDGE_PARAMS / "firmware_action"
+
+
+def set_brightness_mode(enabled: bool) -> None:
+    BRIGHTNESS_MODE.write_text("1\n" if enabled else "0\n", encoding="ascii")
+
+
+def prepare_buttons() -> None:
+    if FIRMWARE_ACTION_ATTRS[1].exists():
+        raise RuntimeError("Use oxpec instead of oxp-sensors with oxp-turbo")
+    subprocess.run(["modprobe", "oxp-turbo"], check=True)
+    set_brightness_mode(False)
+    atexit.register(set_brightness_mode, False)
+    set_firmware_action(False, BRIDGE_ACTION)
+    atexit.register(set_firmware_action, True, BRIDGE_ACTION)
 
 
 def firmware_action_attr() -> Path | None:
@@ -455,19 +474,27 @@ def main() -> None:
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
 
+    buttons = config.behavior == "volume-brightness"
+    brightness = False
+    if buttons:
+        prepare_buttons()
     firmware_attr = wait_for_firmware_attr()
     if firmware_attr is None:
         print("No tt_toggle/turbo_firmware_action sysfs attribute found", flush=True)
     try:
-        set_firmware_action(config.firmware_action, firmware_attr)
+        if buttons and firmware_attr is None:
+            raise RuntimeError("Missing Turbo firmware control")
+        set_firmware_action(False if buttons else config.firmware_action, firmware_attr)
     except OSError as exc:
+        if buttons:
+            raise
         print(f"Could not configure Turbo firmware action: {exc}", flush=True)
     atexit.register(restore_firmware_action)
     try:
         input_device = find_input_device()
     except FileNotFoundError:
-        # The in-tree oxpec driver does not create a Turbo button input
-        # device; only the retired oxp-sensors module did.
+        if buttons:
+            raise
         input_device = None
     current_state = None
     if config.behavior == "toggle" and config.states:
@@ -484,6 +511,8 @@ def main() -> None:
             f"Loaded {describe_state(current_state)}; saved CPU/TDP choices take precedence",
             flush=True,
         )
+    elif buttons:
+        print("Ready: +/- volume", flush=True)
     else:
         print("Ready: custom-command behavior", flush=True)
 
@@ -531,7 +560,12 @@ def main() -> None:
                     if event_type != EV_KEY or code != KEY_PROG1 or value != 1:
                         continue
                     try:
-                        if config.behavior == "command":
+                        if buttons:
+                            set_brightness_mode(not brightness)
+                            brightness = not brightness
+                            mode = "brightness" if brightness else "volume"
+                            print(f"Turbo button: +/- {mode}", flush=True)
+                        elif config.behavior == "command":
                             run_command(config.command)
                             print("Turbo button: custom command completed", flush=True)
                         else:

@@ -40,6 +40,16 @@ sudo install -Dm644 \
     "$REPO_DIR/contrib/sensors/61-sensor-onexplayer-super-x.hwdb" \
     /etc/udev/hwdb.d/61-sensor-onexplayer-super-x.hwdb
 
+# Only the volume/brightness action needs this optional input module.
+if [[ -e /sys/devices/platform/oxp-platform/tt_toggle && ! -e /sys/module/oxp_sensors ]] &&
+    command -v dkms >/dev/null && [[ -d /lib/modules/$(uname -r)/build ]]; then
+    sudo install -Dm644 -t /usr/src/oxp-turbo-1.0 "$REPO_DIR"/contrib/oxp-turbo/{Makefile,dkms.conf,oxp-turbo.c}
+    if ! modinfo oxp-turbo >/dev/null 2>&1; then
+        sudo dkms install -m oxp-turbo -v 1.0 -k "$(uname -r)" ||
+            echo "Could not install optional Turbo volume/brightness module" >&2
+    fi
+fi
+
 if ! sudo test -f /etc/oxp-turbo-button.conf; then
     echo "Installing default Turbo button config..."
     sudo install -Dm644 \

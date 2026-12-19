@@ -22,6 +22,12 @@ if [[ -x /usr/local/bin/oxp-temp-limit ]]; then
 fi
 sudo systemctl disable --now oxp-temp-limit.service 2>/dev/null || true
 sudo systemctl disable --now oxp-turbo-tdp.service 2>/dev/null || true
+if [[ -d /var/lib/dkms/oxp-turbo/1.0 ]]; then
+    sudo modprobe -r oxp-turbo || true
+    sudo dkms remove -m oxp-turbo -v 1.0 --all
+    sudo rm -f /usr/src/oxp-turbo-1.0/{Makefile,dkms.conf,oxp-turbo.c}
+    sudo rmdir /usr/src/oxp-turbo-1.0 2>/dev/null || true
+fi
 sudo systemctl disable --now oxp-idle-power.service 2>/dev/null || true
 if [[ -x /usr/local/bin/oxp-cpu-profile ]]; then
     sudo /usr/local/bin/oxp-cpu-profile set balanced 2>/dev/null || true

@@ -49,7 +49,7 @@ under `local/` and are excluded from Git.
 - TDP presets through `ryzenadj`
 - switchable CPU temperature limit through `ryzenadj`
 - GPU memory (UMA) allocation with firmware-provided sizes and reboot confirmation
-- configurable Turbo-button commands or two-state power/TDP/LED switching
+- configurable Turbo-button commands, power/TDP/LED switching or volume/brightness switching
 - Adaptive and Ultra Saver CPU power modes
 - detachable-keyboard tablet-mode reporting (legacy module only; the
   tablet-mode patch is still pending upstream)
@@ -299,14 +299,21 @@ the factory Turbo LED does not change unless a configured LED preset or command
 changes lighting. (With the legacy module, the button still reaches userspace
 as a `KEY_PROG1` event either way.)
 
-On kernels with the in-tree `oxpec` driver there is no Turbo button input
-device (only the legacy `oxp-sensors` module created one), so `behavior =
-toggle` cannot react to button presses. There, `firmware_action` maps to the
-driver's `tt_toggle` attribute: `true` gives the EC firmware full ownership of
-the button (factory Turbo TDP/LED behavior), while the service still restores
-the saved state's LED and any CPU/TDP settings without a newer manual choice
-at boot. Keep the legacy module
-installed if you need software toggle states.
+### Volume and brightness
+
+Choose **Turbo Button → Action → Volume / Brightness (+/−)** and apply,
+or set `behavior = volume-brightness` under `[general]`. The service starts
+in volume mode. Each Turbo press switches the built-in +/− keys between
+volume and screen brightness. External keyboards keep their normal controls.
+This mode ignores `firmware_action`, commands and power states while retaining
+them for later use. It disables the factory ACPI power action.
+
+The in-tree `oxpec` driver alone has no Turbo input device. On Super X,
+`install.sh` builds the optional `contrib/oxp-turbo` module when DKMS and
+matching kernel development files are installed and `oxpec` provides
+`tt_toggle`. Secure Boot requires an enrolled DKMS signing key. The service
+loads the module on demand and sets `tt_toggle=0` for EC query 0x49.
+Do not combine it with the legacy `oxp-sensors` driver.
 
 ## Battery Charge Control
 
